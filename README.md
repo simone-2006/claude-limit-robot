@@ -2,7 +2,7 @@
 
 A tiny desktop widget that shows how much of your **Claude 5-hour** and **weekly** usage limits you have used, with a pixel robot for company.
 
-![Claude Limits widget](assets/screenshot.png)
+<p align="center"><img src="assets/screenshot-green.png" alt="Claude Limits widget" width="300"></p>
 
 ## Features
 
@@ -14,6 +14,16 @@ A tiny desktop widget that shows how much of your **Claude 5-hour** and **weekly
 - Small and borderless. Drag it anywhere and it remembers its position.
 - No dependencies: plain Python and Tkinter.
 
+## Screenshots
+
+The robot and the bars change as you use up your limits.
+
+| All good (up to 80%) | Careful (above 80%) |
+| :---: | :---: |
+| ![Green state](assets/screenshot-green.png) | ![Yellow state](assets/screenshot-yellow.png) |
+| **Running out (above 90%): the robot sweats** | **Limit reached (100%): the robot sleeps** |
+| ![Red state](assets/screenshot-red.png) | ![Sleeping state](assets/screenshot-sleeping.png) |
+
 ## Requirements
 
 - Windows 10 or 11. The code is plain Tkinter, so macOS and Linux may work, but only Windows has been tested.
@@ -22,13 +32,13 @@ A tiny desktop widget that shows how much of your **Claude 5-hour** and **weekly
 
 ## Install
 
-1. Download the latest release, or clone the repository:
+1. Download the [latest release](https://github.com/simone-2006/claude-limit-robot/releases/latest), or clone the repository:
 
    ```powershell
-   git clone https://github.com/<your-user>/claude-limits.git
+   git clone https://github.com/simone-2006/claude-limit-robot.git
    ```
 
-2. Put the folder somewhere outside `AppData`, for example `C:\Users\<you>\claude-limits`. The Microsoft Store build of Python can't see files inside `AppData`.
+2. Put the folder somewhere outside `AppData`, for example `C:\Users\<you>\claude-limit-robot`. The Microsoft Store build of Python can't see files inside `AppData`.
 3. Create the desktop shortcut:
 
    ```powershell
