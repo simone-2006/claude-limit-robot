@@ -25,14 +25,17 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 import tkinter as tk
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 # ---------------------------------------------------------------- config
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "ClaudeLimits")
 CONF_PATH = os.path.join(APP_DIR, "config.json")
 CRED_PATH = os.path.join(os.path.expanduser("~"), ".claude", ".credentials.json")
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
-REFRESH_MS = 2 * 60 * 1000
+REFRESH_S = 5 * 60            # normal refresh interval
+RETRY_S = 60                  # retry after a network/server error
+BACKOFF_S = [5 * 60, 10 * 60, 20 * 60, 30 * 60]  # waits after "too many requests"
+INSTANCE_PORT = 47823         # used only to stop a second copy from starting
 DEMO = "--demo" in sys.argv
 
 W, H = 300, 214
@@ -67,7 +70,10 @@ ROBOT_X = (W - 14 * PX) // 2  # centered
 
 # ---------------------------------------------------------------- data
 class UsageError(Exception):
-    pass
+    def __init__(self, message, kind="error", retry_after=None):
+        super().__init__(message)
+        self.kind = kind                # "error", "auth" or "rate"
+        self.retry_after = retry_after  # seconds, from the Retry-After header
 
 
 def fetch_usage():
@@ -107,12 +113,16 @@ def fetch_usage():
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
-            raise UsageError("Token expired: open Claude Code once, then click the robot.")
+            raise UsageError("Token expired: open Claude Code, then click the robot.", "auth")
         if e.code == 429:
-            raise UsageError("Too many requests. Retrying soon.")
-        raise UsageError(f"Server replied {e.code}. Retrying soon.")
+            try:
+                retry_after = int(e.headers.get("Retry-After", ""))
+            except ValueError:
+                retry_after = None
+            raise UsageError("Too many requests", "rate", retry_after)
+        raise UsageError(f"Server replied {e.code}")
     except Exception:
-        raise UsageError("No connection? Retrying soon.")
+        raise UsageError("No connection")
 
 
 def parse_window(data, key):
@@ -177,6 +187,20 @@ class App:
         self.blink = 0
         self.busy = False
         self.drag = None
+        self.rate_hits = 0        # consecutive "too many requests" replies
+        self.wait_until = None    # no requests before this time (after a 429)
+        self._refresh_job = None
+
+        # show the last good data right away, while the first request runs
+        last = self.conf.get("last")
+        if last and not DEMO:
+            self.five = parse_window(last, "five_hour")
+            self.week = parse_window(last, "seven_day")
+            try:
+                self.updated = datetime.fromisoformat(self.conf.get("last_at", ""))
+            except ValueError:
+                self.updated = None
+            self.mood = self.mood_for()
 
         root.overrideredirect(True)
         root.configure(bg=BG)
@@ -261,36 +285,60 @@ class App:
         self.root.destroy()
 
     # ---- data
+    def schedule(self, seconds):
+        if self._refresh_job:
+            self.root.after_cancel(self._refresh_job)
+        self._refresh_job = self.root.after(int(seconds * 1000), self.refresh)
+
     def refresh(self):
         if self.busy:
             return
+        # after a "too many requests" reply, wait it out instead of asking again
+        if self.wait_until and datetime.now() < self.wait_until:
+            self.draw_dynamic()
+            return
         self.busy = True
-        if hasattr(self, "_refresh_job"):
-            self.root.after_cancel(self._refresh_job)
-        self._refresh_job = self.root.after(REFRESH_MS, self.refresh)
 
         def work():
             try:
                 data, err = fetch_usage(), None
             except UsageError as ex:
-                data, err = None, str(ex)
+                data, err = None, ex
             self.root.after(0, lambda: self.apply(data, err))
 
         threading.Thread(target=work, daemon=True).start()
 
+    def mood_for(self):
+        vals = [v for v in (self.five[0], self.week[0]) if v is not None]
+        top = max(vals) if vals else 0
+        return "empty" if top >= 100 else "worried" if top > 90 else "relax"
+
     def apply(self, data, err):
         self.busy = False
-        if err:
-            self.mood = "error"
-            self.message = err
-        else:
+        if err is None:
             self.message = ""
+            self.rate_hits = 0
+            self.wait_until = None
             self.five = parse_window(data, "five_hour")
             self.week = parse_window(data, "seven_day")
             self.updated = datetime.now()
-            vals = [v for v in (self.five[0], self.week[0]) if v is not None]
-            top = max(vals) if vals else 0
-            self.mood = "empty" if top >= 100 else "worried" if top > 90 else "relax"
+            self.mood = self.mood_for()
+            if not DEMO:
+                self.conf["last"] = data
+                self.conf["last_at"] = self.updated.isoformat(timespec="seconds")
+                self.save_conf()
+            self.schedule(REFRESH_S)
+        elif err.kind == "rate":
+            wait = err.retry_after or BACKOFF_S[min(self.rate_hits, len(BACKOFF_S) - 1)]
+            self.rate_hits += 1
+            self.wait_until = datetime.now() + timedelta(seconds=wait)
+            self.message = f"{err} - next try at {self.wait_until:%H:%M}"
+            self.schedule(wait)
+        else:
+            self.message = str(err)
+            self.schedule(REFRESH_S if err.kind == "auth" else RETRY_S)
+        if self.five[0] is None and self.week[0] is None and self.message:
+            self.mood = "error"   # nothing to show yet: the robot sweats
         self.draw_dynamic()
 
     # ---- drawing
@@ -319,8 +367,10 @@ class App:
         c.delete("dyn")
         self.draw_bar(96, "5 HOURS", *self.five)
         self.draw_bar(150, "WEEKLY", *self.week)
-        if self.mood == "error":
+        if self.message:
             foot, fcol = self.message, RED
+            if self.updated:
+                foot += f" (data from {self.updated:%H:%M})"
         else:
             fcol = "#5f5a54"
             foot = "demo data" if DEMO else (
@@ -384,7 +434,21 @@ class App:
         self.root.after(30_000, self.tick_text)
 
 
+def already_running():
+    """Hold a local port for the app's lifetime; if it's taken, another copy is open."""
+    import socket
+    global _instance_lock
+    _instance_lock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        _instance_lock.bind(("127.0.0.1", INSTANCE_PORT))
+        return False
+    except OSError:
+        return True
+
+
 def main():
+    if not DEMO and already_running():
+        return
     root = tk.Tk()
     root.title("Claude Limits")
     App(root)

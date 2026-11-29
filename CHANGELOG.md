@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.1.0] - 2026-11-29
+
+### Fixed
+- "Too many requests" no longer blanks the widget: it keeps showing the last
+  known values and says when it will try again.
+
+### Changed
+- Refresh every 5 minutes instead of 2.
+- After a "too many requests" reply, wait 5, 10, 20, then 30 minutes (or what
+  the server's `Retry-After` header asks for) before trying again.
+- The last good values are saved and shown immediately at startup.
+- Only one copy of the widget can run at a time.
+
 ## [1.0.0] - 2026-11-29
 
 First release.

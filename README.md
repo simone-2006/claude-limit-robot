@@ -10,7 +10,8 @@ A tiny desktop widget that shows how much of your **Claude 5-hour** and **weekly
 - Colors you can read at a glance: **green** up to 80%, **yellow** above 80%, **red** above 90%.
 - Countdown to each reset, plus the local time it happens.
 - The robot blinks, sweats when you pass 90%, and falls asleep at 100%.
-- Refreshes every 2 minutes. Click the robot to refresh right away.
+- Refreshes every 5 minutes. Click the robot to refresh right away.
+- Keeps showing the last known values if the server is busy, and backs off politely when it says "too many requests".
 - Small and borderless. Drag it anywhere and it remembers its position.
 - No dependencies: plain Python and Tkinter.
 
@@ -75,7 +76,7 @@ pythonw claude_limits.pyw --demo
 
 ## How it works
 
-The widget reads the OAuth access token that Claude Code stores in `~/.claude/.credentials.json`. Every 2 minutes it calls `https://api.anthropic.com/api/oauth/usage`, the same endpoint the `/usage` command uses, and shows the `five_hour` and `seven_day` values.
+The widget reads the OAuth access token that Claude Code stores in `~/.claude/.credentials.json`. Every 5 minutes it calls `https://api.anthropic.com/api/oauth/usage`, the same endpoint the `/usage` command uses, and shows the `five_hour` and `seven_day` values.
 
 - The token stays on your computer and is sent only to `api.anthropic.com`.
 - The widget only reads the credentials file and never changes it.
@@ -91,6 +92,7 @@ The widget saves its window position in `%APPDATA%\ClaudeLimits\config.json`.
 | --- | --- |
 | `Claude Code login not found` | Install Claude Code and log in with `claude`. |
 | `Token expired` | Open Claude Code once, then click the robot. |
+| `Too many requests - next try at HH:MM` | The usage endpoint is rate-limited. The widget waits (5, 10, 20, then 30 minutes) and keeps showing the last known values. Close any other copies of the widget. |
 | The shortcut does nothing | Move the folder outside `AppData`, then run `install.ps1` again. |
 
 ## Building the .exe
