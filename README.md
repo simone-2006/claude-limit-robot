@@ -26,11 +26,20 @@ The robot and the bars change as you use up your limits.
 
 ## Requirements
 
-- Windows 10 or 11. The code is plain Tkinter, so macOS and Linux may work, but only Windows has been tested.
-- Python 3.9 or newer, with Tkinter. The python.org installer and the Microsoft Store version both include Tkinter.
+- Windows 10 or 11.
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code), logged in with your Claude subscription. The widget reuses that login.
+- Python 3.9 or newer, only if you run from source. The `.exe` doesn't need it.
 
 ## Install
+
+### Option 1: download the .exe (easiest)
+
+1. Download `ClaudeLimits.exe` from the [latest release](https://github.com/simone-2006/claude-limit-robot/releases/latest).
+2. Double-click it. Put it in your Startup folder (`shell:startup`) if you want it to start when you log in.
+
+Windows SmartScreen may warn you the first time, because the file isn't code-signed. Click **More info**, then **Run anyway**.
+
+### Option 2: run from source
 
 1. Download the [latest release](https://github.com/simone-2006/claude-limit-robot/releases/latest), or clone the repository:
 
@@ -83,6 +92,15 @@ The widget saves its window position in `%APPDATA%\ClaudeLimits\config.json`.
 | `Claude Code login not found` | Install Claude Code and log in with `claude`. |
 | `Token expired` | Open Claude Code once, then click the robot. |
 | The shortcut does nothing | Move the folder outside `AppData`, then run `install.ps1` again. |
+
+## Building the .exe
+
+```powershell
+python -m pip install pyinstaller
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+The file is written to `dist\ClaudeLimits.exe`.
 
 ## Regenerating the icon
 

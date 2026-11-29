@@ -11,4 +11,5 @@ First release.
 - Click the robot to refresh; data also refreshes every 2 minutes.
 - Draggable, remembers its position, optional "always on top".
 - `--demo` mode with fake data.
+- `ClaudeLimits.exe`: a standalone Windows build that doesn't need Python.
 - `install.ps1` creates a desktop shortcut with the robot icon.
