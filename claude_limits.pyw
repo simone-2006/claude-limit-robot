@@ -24,8 +24,9 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 import tkinter as tk
+import tkinter.font as tkfont
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 
 # ---------------------------------------------------------------- config
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "ClaudeLimits")
@@ -39,7 +40,7 @@ BACKOFF_S = [10 * 60, 20 * 60, 40 * 60, 60 * 60]  # waits after "too many reques
 INSTANCE_PORT = 47823         # used only to stop a second copy from starting
 DEMO = "--demo" in sys.argv
 
-W, H = 300, 214
+W, H = 300, 228
 PX = 6  # size of one robot "pixel"
 
 BG = "#1e1e1e"
@@ -53,6 +54,7 @@ GREEN = "#7dbf6a"
 YELLOW = "#e8b54a"
 RED = "#e05d4f"
 SWEAT = "#6fb7e8"
+FOOT = "#6f6a63"
 FONT = "Consolas"
 
 # the robot: X = body, E = eye, . = empty
@@ -96,9 +98,9 @@ def fetch_usage():
         with open(CRED_PATH, encoding="utf-8") as f:
             token = json.load(f)["claudeAiOauth"]["accessToken"]
     except FileNotFoundError:
-        raise UsageError("Claude Code login not found. Run 'claude' and log in.")
+        raise UsageError("Claude Code login not found", "auth")
     except (KeyError, ValueError):
-        raise UsageError("Login file looks odd. Log in again with 'claude'.")
+        raise UsageError("Claude Code login unreadable", "auth")
 
     req = urllib.request.Request(
         USAGE_URL,
@@ -114,14 +116,14 @@ def fetch_usage():
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
-            raise UsageError("Token expired: open Claude Code, then click the robot.", "auth")
+            raise UsageError("Login expired - open Claude Code", "auth")
         if e.code == 429:
             try:
                 retry_after = int(e.headers.get("Retry-After", ""))
             except ValueError:
                 retry_after = None
             raise UsageError("Too many requests", "rate", retry_after)
-        raise UsageError(f"Server replied {e.code}")
+        raise UsageError(f"Server error {e.code}")
     except Exception:
         raise UsageError("No connection")
 
@@ -161,6 +163,23 @@ def fmt_left(reset):
     when = local.strftime("%H:%M") if local.date() == datetime.now().date() \
         else f"{days[local.weekday()]} {local.strftime('%H:%M')}"
     return f"resets in {txt}  ({when})"
+
+
+def fmt_clock(dt):
+    """'14:32' for today, 'Mon 14:32' for another day."""
+    days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    if dt.date() == datetime.now().date():
+        return dt.strftime("%H:%M")
+    return f"{days[dt.weekday()]} {dt.strftime('%H:%M')}"
+
+
+def fit(text, font, max_width):
+    """Shorten text with an ellipsis only if it would not fit (safety net)."""
+    if font.measure(text) <= max_width:
+        return text
+    while text and font.measure(text + "…") > max_width:
+        text = text[:-1]
+    return text.rstrip() + "…"
 
 
 def color_for(util):
@@ -325,7 +344,7 @@ class App:
         """First request: skip it if the saved data is still fresh or we're backing off."""
         now = datetime.now()
         if self.wait_until and now < self.wait_until:
-            self.message = f"Server busy - next try at {self.wait_until:%H:%M}"
+            self.message = f"Server busy - retry at {self.wait_until:%H:%M}"
             self.schedule((self.wait_until - now).total_seconds())
         elif self.updated and not DEMO and (now - self.updated).total_seconds() < REFRESH_S:
             self.schedule(REFRESH_S - (now - self.updated).total_seconds())
@@ -389,15 +408,17 @@ class App:
             wait = max(err.retry_after or 0, backoff) + random.randint(0, 30)
             self.rate_hits += 1
             self.wait_until = datetime.now() + timedelta(seconds=wait)
-            self.message = f"Server busy - next try at {self.wait_until:%H:%M}"
+            self.message = f"Server busy - retry at {self.wait_until:%H:%M}"
             if not DEMO:
                 self.conf["wait_until"] = self.wait_until.isoformat(timespec="seconds")
                 self.conf["rate_hits"] = self.rate_hits
                 self.save_conf()
             self.schedule(wait)
         else:
-            self.message = str(err)
-            self.schedule(REFRESH_S if err.kind == "auth" else RETRY_S)
+            wait = REFRESH_S if err.kind == "auth" else RETRY_S
+            retry_at = datetime.now() + timedelta(seconds=wait)
+            self.message = str(err) if err.kind == "auth" else f"{err} - retry at {retry_at:%H:%M}"
+            self.schedule(wait)
         if self.five[0] is None and self.week[0] is None and self.message:
             self.mood = "error"   # nothing to show yet: the robot sweats
         self.draw_dynamic()
@@ -443,16 +464,28 @@ class App:
         self.draw_bar(96, "5 HOURS", *self.five)
         self.draw_bar(150, "WEEKLY", *self.week)
         self.draw_buttons()
-        if self.message:
-            foot = self.message
-            fcol = YELLOW if self.message.startswith("Server busy") else RED
-            if self.updated:
-                foot += f" (data from {self.updated:%H:%M})"
-        else:
-            fcol = "#5f5a54"
-            foot = "demo data" if DEMO else (
-                f"updated at {self.updated:%H:%M}" if self.updated else "")
-        c.create_text(W / 2, H - 9, text=foot, fill=fcol, font=(FONT, 7), tags="dyn")
+        self.draw_footer()
+
+    def footer_lines(self):
+        """One or two short status lines for the bottom of the widget."""
+        if DEMO:
+            return [("demo data", FOOT)]
+        when = fmt_clock(self.updated) if self.updated else None
+        if not self.message:
+            return [(f"updated at {when}", FOOT)] if when else []
+        col = YELLOW if self.message.startswith("Server busy") else RED
+        lines = [(self.message, col)]
+        if when:
+            lines.append((f"showing data from {when}", FOOT))
+        return lines
+
+    def draw_footer(self):
+        lines = self.footer_lines()
+        font = tkfont.Font(family=FONT, size=8)
+        ys = [H - 11] if len(lines) == 1 else [H - 24, H - 11]
+        for (text, col), y in zip(lines, ys):
+            self.c.create_text(W / 2, y, text=fit(text, font, W - 20), fill=col,
+                               font=font, tags="dyn")
 
     def draw_robot(self):
         c = self.c

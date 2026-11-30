@@ -91,8 +91,8 @@ The widget saves its window position in `%APPDATA%\ClaudeLimits\config.json`.
 | Message | Fix |
 | --- | --- |
 | `Claude Code login not found` | Install Claude Code and log in with `claude`. |
-| `Token expired` | Open Claude Code once, then click the refresh icon. |
-| `Server busy - next try at HH:MM` | The usage endpoint is rate-limited. The widget waits (10, 20, 40, then 60 minutes, even across restarts) and keeps showing the last known values. Close any other copies of the widget. |
+| `Login expired - open Claude Code` | Open Claude Code once, then click the refresh icon. |
+| `Server busy - retry at HH:MM` | The usage endpoint is rate-limited. The widget waits (10, 20, 40, then 60 minutes, even across restarts) and keeps showing the last known values. Close any other copies of the widget. |
 | The shortcut does nothing | Move the folder outside `AppData`, then run `install.ps1` again. |
 
 ## Building the .exe
