@@ -11,7 +11,7 @@ Usage:
 
 Controls:
   drag              move the widget
-  click the robot   refresh now
+  refresh icon      refresh now (at most once a minute)
   right-click       menu (refresh, always on top, quit)
 """
 
@@ -25,16 +25,17 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 import tkinter as tk
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 # ---------------------------------------------------------------- config
 APP_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "ClaudeLimits")
 CONF_PATH = os.path.join(APP_DIR, "config.json")
 CRED_PATH = os.path.join(os.path.expanduser("~"), ".claude", ".credentials.json")
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
-REFRESH_S = 5 * 60            # normal refresh interval
-RETRY_S = 60                  # retry after a network/server error
-BACKOFF_S = [5 * 60, 10 * 60, 20 * 60, 30 * 60]  # waits after "too many requests"
+REFRESH_S = 10 * 60           # normal refresh interval (the usage API is rate-limited)
+RETRY_S = 2 * 60              # retry after a network/server error
+MANUAL_COOLDOWN_S = 60        # the refresh button asks at most once a minute
+BACKOFF_S = [10 * 60, 20 * 60, 40 * 60, 60 * 60]  # waits after "too many requests"
 INSTANCE_PORT = 47823         # used only to stop a second copy from starting
 DEMO = "--demo" in sys.argv
 
@@ -189,7 +190,18 @@ class App:
         self.drag = None
         self.rate_hits = 0        # consecutive "too many requests" replies
         self.wait_until = None    # no requests before this time (after a 429)
+        self.last_try = None      # when we last asked the server
+        self.hover = None         # "refresh" or "close" while the mouse is over them
         self._refresh_job = None
+
+        # carry the back-off over restarts, so reopening the widget doesn't ask again
+        try:
+            wu = datetime.fromisoformat(self.conf.get("wait_until", ""))
+            if wu > datetime.now():
+                self.wait_until = wu
+                self.rate_hits = int(self.conf.get("rate_hits", 1))
+        except ValueError:
+            pass
 
         # show the last good data right away, while the first request runs
         last = self.conf.get("last")
@@ -216,7 +228,7 @@ class App:
         self.topmost_var = tk.BooleanVar(value=self.conf.get("topmost", True))
         self.menu = tk.Menu(root, tearoff=0, bg=PANEL, fg=TEXT,
                             activebackground=ORANGE, activeforeground=EYE)
-        self.menu.add_command(label="Refresh now", command=self.refresh)
+        self.menu.add_command(label="Refresh now", command=lambda: self.refresh(manual=True))
         self.menu.add_checkbutton(label="Always on top",
                                   variable=self.topmost_var, command=self.toggle_topmost)
         self.menu.add_separator()
@@ -226,9 +238,11 @@ class App:
         self.c.bind("<B1-Motion>", self.on_drag)
         self.c.bind("<ButtonRelease-1>", self.on_release)
         self.c.bind("<Button-3>", lambda e: self.menu.tk_popup(e.x_root, e.y_root))
+        self.c.bind("<Motion>", self.on_motion)
+        self.c.bind("<Leave>", lambda e: self.set_hover(None))
 
         self.draw_static()
-        self.refresh()
+        self.start()
         self.animate()
         self.tick_text()
 
@@ -269,11 +283,28 @@ class App:
         if moved:
             self.conf["x"], self.conf["y"] = self.root.winfo_x(), self.root.winfo_y()
             self.save_conf()
-        elif e.x > W - 22 and e.y < 20:
+        elif self.hit(e.x, e.y) == "close":
             self.quit()
-        elif ROBOT_X - 6 < e.x < ROBOT_X + 14 * PX + 6 and e.y < 80:
-            self.jump = 4
-            self.refresh()
+        elif self.hit(e.x, e.y) == "refresh":
+            self.refresh(manual=True)
+
+    @staticmethod
+    def hit(x, y):
+        if y < 22 and x > W - 22:
+            return "close"
+        if y < 22 and W - 46 < x <= W - 22:
+            return "refresh"
+        return None
+
+    def on_motion(self, e):
+        if not self.drag:
+            self.set_hover(self.hit(e.x, e.y))
+
+    def set_hover(self, what):
+        if what != self.hover:
+            self.hover = what
+            self.c.configure(cursor="hand2" if what else "")
+            self.draw_buttons()
 
     def toggle_topmost(self):
         val = self.topmost_var.get()
@@ -290,14 +321,37 @@ class App:
             self.root.after_cancel(self._refresh_job)
         self._refresh_job = self.root.after(int(seconds * 1000), self.refresh)
 
-    def refresh(self):
+    def start(self):
+        """First request: skip it if the saved data is still fresh or we're backing off."""
+        now = datetime.now()
+        if self.wait_until and now < self.wait_until:
+            self.message = f"Server busy - next try at {self.wait_until:%H:%M}"
+            self.schedule((self.wait_until - now).total_seconds())
+        elif self.updated and not DEMO and (now - self.updated).total_seconds() < REFRESH_S:
+            self.schedule(REFRESH_S - (now - self.updated).total_seconds())
+        else:
+            self.refresh()
+        self.draw_dynamic()
+
+    def cooling_down(self):
+        now = datetime.now()
+        if self.wait_until and now < self.wait_until:
+            return True
+        return bool(self.last_try and (now - self.last_try).total_seconds() < MANUAL_COOLDOWN_S)
+
+    def refresh(self, manual=False):
         if self.busy:
             return
         # after a "too many requests" reply, wait it out instead of asking again
         if self.wait_until and datetime.now() < self.wait_until:
             self.draw_dynamic()
             return
+        # the button can't hammer the server: at most one request a minute
+        if manual and self.cooling_down():
+            return
         self.busy = True
+        self.last_try = datetime.now()
+        self.draw_buttons()
 
         def work():
             try:
@@ -326,13 +380,20 @@ class App:
             if not DEMO:
                 self.conf["last"] = data
                 self.conf["last_at"] = self.updated.isoformat(timespec="seconds")
+                self.conf.pop("wait_until", None)
+                self.conf.pop("rate_hits", None)
                 self.save_conf()
-            self.schedule(REFRESH_S)
+            self.schedule(REFRESH_S + random.randint(0, 30))
         elif err.kind == "rate":
-            wait = err.retry_after or BACKOFF_S[min(self.rate_hits, len(BACKOFF_S) - 1)]
+            backoff = BACKOFF_S[min(self.rate_hits, len(BACKOFF_S) - 1)]
+            wait = max(err.retry_after or 0, backoff) + random.randint(0, 30)
             self.rate_hits += 1
             self.wait_until = datetime.now() + timedelta(seconds=wait)
-            self.message = f"{err} - next try at {self.wait_until:%H:%M}"
+            self.message = f"Server busy - next try at {self.wait_until:%H:%M}"
+            if not DEMO:
+                self.conf["wait_until"] = self.wait_until.isoformat(timespec="seconds")
+                self.conf["rate_hits"] = self.rate_hits
+                self.save_conf()
             self.schedule(wait)
         else:
             self.message = str(err)
@@ -343,7 +404,21 @@ class App:
 
     # ---- drawing
     def draw_static(self):
-        self.c.create_text(W - 12, 10, text="x", fill=MUTED, font=(FONT, 10, "bold"))
+        self.draw_buttons()
+
+    def draw_buttons(self):
+        c = self.c
+        c.delete("btn")
+        if self.busy:
+            rcol = ORANGE                       # asking the server right now
+        elif self.cooling_down():
+            rcol = "#4a4744"                    # can't ask yet
+        else:
+            rcol = TEXT if self.hover == "refresh" else MUTED
+        c.create_text(W - 34, 11, text="↻", fill=rcol,
+                      font=("Segoe UI Symbol", 12, "bold"), tags="btn")
+        c.create_text(W - 12, 10, text="x", fill=TEXT if self.hover == "close" else MUTED,
+                      font=(FONT, 10, "bold"), tags="btn")
 
     def draw_bar(self, y, label, util, reset):
         c = self.c
@@ -367,8 +442,10 @@ class App:
         c.delete("dyn")
         self.draw_bar(96, "5 HOURS", *self.five)
         self.draw_bar(150, "WEEKLY", *self.week)
+        self.draw_buttons()
         if self.message:
-            foot, fcol = self.message, RED
+            foot = self.message
+            fcol = YELLOW if self.message.startswith("Server busy") else RED
             if self.updated:
                 foot += f" (data from {self.updated:%H:%M})"
         else:
@@ -431,7 +508,7 @@ class App:
     def tick_text(self):
         if self.mood != "loading":
             self.draw_dynamic()
-        self.root.after(30_000, self.tick_text)
+        self.root.after(10_000, self.tick_text)
 
 
 def already_running():
